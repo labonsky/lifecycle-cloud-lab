@@ -5,7 +5,8 @@ Park and restart the existing [cloud lab](https://github.com/labonsky/cloud-lab)
 ## Run on the physical host
 
 - Use the regular libvirt user, without sudo. Keep both repos under `~/projects`.
-- Requires the completed lab, its two virtual environments, SSH access and the existing files in `cloud-lab/private/`. No activation needed.
+- Update both checkouts together. From Fish, run `git -C ~/projects/cloud-lab pull --ff-only && git -C ~/projects/lifecycle-cloud-lab pull --ff-only`.
+- Requires the completed lab, both virtual environments, the SSH keys and known host entries for both guests, and the existing files in `cloud-lab/private/`. No activation needed.
 - From Fish, run **one** command at a time.
 
 ```fish
@@ -31,5 +32,6 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh start
 
 - The script reuses the ownership and disk checks in [host/lab.sh](https://github.com/labonsky/cloud-lab/blob/main/host/lab.sh). Ironic owns `bm01`, which must be off and available. Only `first-vm` is expected in Nova.
 - The [Redfish emulator](https://github.com/labonsky/cloud-lab/blob/main/docs/03-ironic.md#restrict-redfish-to-the-test-guest) has no authentication. Use only a trusted management network. Start checks the single-guest allowlist and binds to the lab bridge. Inspect `private/sushy.log` if discovery fails.
+- Check `ss -ltnp 'sport = :8000'` if startup rejects the listener. Only the management address should appear. Before restoring the temporary address, startup checks the workload, Neutron gateway and `prov0` membership in `br-ex`.
 - A failed check stops the command. Run `status`, resolve the issue and repeat the same command. A timeout can leave a shutdown or boot in progress. No forced shutdown or automatic rebuild.
 - Use `start` to return to the standard running lab or `park` to release resources again. These commands do not restore an arbitrary previous mix of running guests.
