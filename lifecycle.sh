@@ -20,7 +20,8 @@ bmc=$PWD/.venv-bmc/bin/sushy-emulator
 # Keep concurrent start and park commands from racing. Do not pass the lock to Sushy.
 exec 9<"$PWD"
 flock -n 9 || die "Another lab operation is running."
-lab_virsh() { timeout 30s virsh "$@"; }
+# Bound the shared require_ours checks as well as local calls.
+virsh() { timeout 30s virsh "$@"; }
 for vm in cloud01 k8s01 bm01; do
   spec "$vm"
   require_ours
@@ -30,7 +31,7 @@ cloud=lab@$address
 spec k8s01
 kube=lab@$address
 
-state() { lab_virsh domstate "$1"; }
+state() { virsh domstate "$1"; }
 os() { timeout 25s "$cli" "$@"; }
 remote() { timeout 20s ssh -n -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 "$@"; }
 
@@ -69,14 +70,14 @@ powered_off() { [[ $(state "$1") == 'shut off' ]]; }
 shut_down() {
   if ! powered_off "$1"; then
     [[ $(state "$1") == running ]] || die "Cannot confirm $1 is running."
-    lab_virsh shutdown "$1"
+    virsh shutdown "$1"
     wait_for 180 "$1 to shut down" powered_off "$1"
   fi
 }
 power_on() {
   case $(state "$1") in
     running) ;;
-    'shut off') lab_virsh start "$1" ;;
+    'shut off') virsh start "$1" ;;
     *) die "Cannot start $1 from its current state." ;;
   esac
 }
@@ -146,10 +147,10 @@ sys.exit([m["@odata.id"].rstrip("/") for m in members] != ["/redfish/v1/Systems/
 }
 
 start_redfish() {
-  local bind uuid systems
+  local bind uuid systems listeners
   bind=$(management_address)
   [[ -n $bind ]] || die "Management bridge has no address."
-  uuid=$(lab_virsh domuuid bm01 | tr -d '[:space:]')
+  uuid=$(virsh domuuid bm01 | tr -d '[:space:]')
   [[ -n $uuid && $(cat "$conf") == "SUSHY_EMULATOR_ALLOWED_INSTANCES = ['$uuid']" ]] ||
     die "Expected a single bm01 allowlist entry in private/sushy.conf. See Project 3."
   systems=http://$bind:8000/redfish/v1/Systems
@@ -160,6 +161,9 @@ start_redfish() {
   fi
   wait_for 30 "Redfish to list only bm01" redfish_ready
   if bmc_stopped; then die "Check private/sushy.log and the management listener."; fi
+  # A wildcard listener can also answer requests to the management address.
+  listeners=$(ss -H -ltn 'sport = :8000' | awk '{print $4}')
+  [[ $listeners == "$bind:8000" ]] || die "Expected Redfish only on the management address."
 }
 
 cloud_ready() {
@@ -172,18 +176,22 @@ kube_ready() {
   remote "$kube" 'test "$(hostname -s)" = k8s01 && sudo -n k3s kubectl wait --for=condition=Ready node/k8s01 --timeout=10s'
 }
 start() {
-  local network gateway
+  local network gateway active
+  [[ -n ${PROVIDER_PREFIX:-} ]] || die "Update cloud-lab before starting the lab."
+  active=$(virsh net-list --name)
   for network in lab-mgmt lab-provider; do
-    if ! lab_virsh net-list --name | grep -Fxq "$network"; then lab_virsh net-start "$network"; fi
+    grep -Fxq "$network" <<< "$active" || virsh net-start "$network"
   done
   start_redfish
   power_on cloud01
   power_on k8s01
   wait_for 420 "OpenStack and br-ex" cloud_ready
-  gateway=$(os subnet show baremetal -f value -c gateway_ip)
-  [[ $gateway =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "Invalid provisioning gateway."
-  remote "$cloud" "sudo -n ip link set br-ex up && sudo -n ip address replace $gateway/24 dev br-ex"
   check_cloud
+  gateway=$(os subnet show baremetal -f value -c gateway_ip)
+  [[ $gateway == "$PROVIDER_PREFIX.1" ]] || die "Unexpected provisioning gateway."
+  remote "$cloud" 'test "$(sudo -n docker exec openvswitch_vswitchd ovs-vsctl port-to-br prov0)" = br-ex' ||
+    die "Cannot confirm prov0 is on br-ex."
+  remote "$cloud" "sudo -n ip link set br-ex up && sudo -n ip address replace $gateway/24 dev br-ex"
   if [[ $current == SHUTOFF ]]; then
     os server start "$server"
     wait_for 180 "first-vm ACTIVE" server_is ACTIVE

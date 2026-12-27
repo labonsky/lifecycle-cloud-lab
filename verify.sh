@@ -68,7 +68,7 @@ listener() {
 controller_redfish() {
   local bind uuid
   bind=$(management_address) || return 1
-  uuid=$(lab_virsh domuuid bm01 | tr -d '[:space:]') || return 1
+  uuid=$(virsh domuuid bm01 | tr -d '[:space:]') || return 1
   [[ $bind =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && -n $uuid ]] || return 1
   remote "$cloud" "curl --noproxy '*' -fsS --max-time 5 http://$bind:8000/redfish/v1/Systems" |
     only_target "$uuid"
@@ -77,7 +77,7 @@ controller_redfish() {
 check_bridge() {
   local gateway
   gateway=$(os subnet show baremetal -f value -c gateway_ip) || return 1
-  [[ $gateway =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  [[ -n ${PROVIDER_PREFIX:-} && $gateway == "$PROVIDER_PREFIX.1" ]] || return 1
   remote "$cloud" 'test "$(hostname -s)" = cloud01 &&
     sudo -n docker exec openvswitch_vswitchd ovs-vsctl port-to-br prov0 | grep -Fxq br-ex &&
     ip -4 -o addr show dev br-ex up' | awk -v expected="$gateway/24" '$4==expected {ok=1} END{exit !ok}'
@@ -181,7 +181,7 @@ sys.exit(not (s["network_id"] == sys.argv[1] and s["enable_dhcp"] is True))' "$i
 
 networks_ready() {
   local active
-  active=$(lab_virsh net-list --name) || return 1
+  active=$(virsh net-list --name) || return 1
   grep -Fxq lab-mgmt <<< "$active" && grep -Fxq lab-provider <<< "$active"
 }
 active_image() {
