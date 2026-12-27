@@ -23,7 +23,8 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh start
 
 ## Cold start
 
-- `start` reads the internal VIP from `cloud-lab/kolla/globals.d/10-base.yml`. It checks the database port (3306) and Keystone discovery before calling Nova and Ironic. These checks and `br-ex` share one 420-second retry window.
+- `start` reads the internal VIP from `cloud-lab/kolla/globals.d/10-base.yml`. It checks the database port (3306) and Keystone discovery before calling Nova and Ironic. After confirming `br-ex` exists, it waits for the same Kolla container health check used in final verification. These checks share one 420-second retry window.
+- Redfish connection retries are quiet. If discovery times out, check `private/sushy.log` and the single-target allowlist.
 - A failed Kolla systemd unit stops the wait early. Temporary SSH failures and normal service startup are retried quietly. A timeout names the last blocked check.
 - A failed start report shows failed Kolla units, IPv4 nonlocal binding, VIP presence and container problems when SSH is available. The script never restarts Kolla services.
 - If the VIP is missing after reboot, check [nonlocal binding](https://github.com/labonsky/cloud-lab/blob/main/docs/01-openstack.md#after-a-cold-start). If the VIP is present but the database port fails, check `sudo ss -lntp 'sport = :3306'` on the controller. ProxySQL's admin check can pass without its VIP listener.
