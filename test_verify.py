@@ -19,8 +19,152 @@ listener() { return 0; }
 lab_qemu() { echo '0 0 0'; }
 """
 
+# Exercise the real polling loop without running lifecycle.sh's host setup.
+SCRIPT = Path(__file__).with_name("lifecycle.sh").read_text()
+WAIT = SCRIPT[SCRIPT.index("cloud_ready()"):SCRIPT.index("kube_ready()")] + """
+cloud=cloud01 vip=192.0.2.1
+die() { echo "$*" >&2; exit 1; }
+remote() { :; }
+sleep() { SECONDS=$((SECONDS + 5)); }
+exec 3>&1
+"""
+
+RUNNING = """
+target=start cloud=cloud01 kube=k8s01 vip=192.0.2.1 before=
+state() { if [[ $1 == bm01 ]]; then echo 'shut off'; else echo running; fi; }
+networks_ready() { :; }
+listener() { :; }
+controller_redfish() { :; }
+kolla_ready() { :; }
+lab_qemu() { echo '2 500 20'; }
+remote() { :; }
+kube_ready() { :; }
+system_pods() { :; }
+database_ready() { :; }
+curl() { echo 200; }
+os() { echo "unexpected CLI call" >&3; return 1; }
+verify_apis() { echo "dependent checks ran"; }
+exec 3>&1
+"""
+
 
 class Verification(unittest.TestCase):
+    def test_start_retries_in_order_without_leaking_client_errors(self):
+        r = run(WAIT + """
+attempt=0
+database_ready() { (( ++attempt >= 2 )); }
+curl() { if (( attempt < 3 )); then echo 503; else echo 200; fi; }
+os() {
+  echo "CLI attempt $attempt" >&3
+  echo private >&2
+  (( attempt >= 4 )) || return 1
+  echo up
+}
+wait_cloud
+""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        self.assertIn("Waiting for database", r.stdout)
+        self.assertIn("Waiting for Keystone", r.stdout)
+        self.assertIn("Waiting for Nova", r.stdout)
+        self.assertEqual(r.stdout.count("CLI attempt 3"), 1)
+        self.assertEqual(r.stdout.count("CLI attempt 4"), 3)
+        self.assertNotRegex(r.stdout, "CLI attempt [12]|private")
+
+    def test_confirmed_failed_unit_stops_before_authentication(self):
+        r = run(WAIT + """
+remote() { echo "kolla-haproxy-container.service loaded failed failed"; }
+database_ready() { echo reached >&3; return 1; }
+wait_cloud
+""")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Failed Kolla units: kolla-haproxy-container.service", r.stderr)
+        self.assertNotIn("reached", r.stdout)
+
+    def test_ssh_unavailable_and_database_timeout(self):
+        r = run(WAIT + """
+remote() { echo "kolla-haproxy-container.service"; return 255; }
+database_ready() { return 1; }
+wait_cloud
+""")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Timeout waiting for database", r.stderr)
+        self.assertEqual(r.stdout.count("Waiting for"), 1)
+
+    def test_missing_database_listener_skips_auth_but_checks_kubernetes(self):
+        r = run(RUNNING + """
+database_ready() { return 1; }
+curl() { echo "unexpected discovery" >&3; }
+verify_final 0
+""")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Database unreachable", r.stdout)
+        self.assertNotIn("unexpected", r.stdout)
+        self.assertNotIn("dependent checks ran", r.stdout)
+        self.assertIn("PASS  Kubernetes node Ready", r.stdout)
+        self.assertIn("FAIL 1", r.stdout)
+
+    def test_keystone_discovery_requires_success_and_http_200(self):
+        for reply in ("echo 503", "echo 302", "echo 200; return 28"):
+            r = run(RUNNING + "curl() { " + reply + "; }\nverify_final 0")
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn("Keystone discovery failed", r.stdout)
+            self.assertNotIn("unexpected CLI call", r.stdout)
+
+    def test_auth_failure_suppresses_raw_errors_and_skips_api_calls(self):
+        r = run(RUNNING + """
+os() { echo sensitive >&2; return 1; }
+verify_final 0
+""")
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("sensitive", r.stdout + r.stderr)
+        self.assertIn("Keystone authentication failed", r.stdout)
+        self.assertIn("Skipped dependent", r.stdout)
+        self.assertNotIn("dependent checks ran", r.stdout)
+        self.assertIn("FAIL 1", r.stdout)
+
+    def test_successful_auth_runs_dependent_probes(self):
+        r = run(RUNNING + """
+os() { [[ $* == "token issue -f value -c expires" ]]; }
+verify_final 0
+""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("dependent checks ran", r.stdout)
+        self.assertNotIn("Controller diagnostics", r.stdout)
+
+    def test_failed_start_reports_only_controller_evidence(self):
+        r = run(RUNNING + """
+os() { :; }
+remote() {
+  case $2 in
+    *list-units*) echo "kolla-haproxy-container.service loaded failed failed private" ;;
+    *ip_nonlocal_bind*) printf '%s\\n' 0 '2: mgmt0 inet 192.0.2.10/24' 'haproxy Exited (1)' 'keystone Up 1 minute (healthy)' ;;
+  esac
+}
+verify_final 1
+""")
+        self.assertEqual(r.returncode, 1)
+        for text in ("kolla-haproxy-container.service", "IPv4 nonlocal bind: 0",
+                     "VIP on mgmt0: missing", "haproxy Exited"):
+            self.assertIn(text, r.stdout)
+        self.assertNotIn("private", r.stdout)
+        self.assertNotIn("keystone Up", r.stdout)
+
+    def test_load_balancers_database_and_broker_are_required(self):
+        services = """
+cloud=cloud01
+remote() {
+  for c in haproxy keepalived proxysql mariadb rabbitmq keystone glance_api nova_api \
+      nova_compute nova_compute_ironic nova_scheduler nova_conductor neutron_server \
+      ironic_api ironic_conductor ironic_http ironic_tftp ironic_neutron_agent placement_api horizon; do
+    if [[ $c != "$missing" ]]; then echo "$c Up 3 minutes (healthy)"; fi
+  done
+}
+"""
+        for name in ("", "haproxy", "keepalived", "proxysql", "mariadb", "rabbitmq"):
+            r = run(services + f"missing={name} kolla_ready")
+            self.assertEqual(r.returncode, int(bool(name)), name)
+
     def test_parked_without_controller(self):
         r = run(PARKED + "verify_final 0")
         self.assertEqual(r.returncode, 0, r.stderr)
