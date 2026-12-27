@@ -21,6 +21,25 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh park
 bash ~/projects/lifecycle-cloud-lab/lifecycle.sh start
 ```
 
+## Final verification
+
+`start` and `park` finish with a PASS/WARN/FAIL summary. After the initial ownership and lock checks, even a failed transition produces a report. A failed operation stays failed. Run the corresponding read-only check again without changing power state.
+
+```fish
+bash ~/projects/lifecycle-cloud-lab/lifecycle.sh verify start
+```
+
+```fish
+bash ~/projects/lifecycle-cloud-lab/lifecycle.sh verify park
+```
+
+- **Start** checks guest power, both networks, the restricted Redfish listener and controller discovery, Kolla, Keystone, Nova, Glance, Neutron, Ironic, Placement and K3s. It checks system pods separately.
+- **Park** checks all three guests are off. Remaining lab QEMU or emulator processes fail verification. A listener on the management address or wildcard port warns because it may belong to another application. Nova SHUTOFF is reported only when observed before shutdown.
+- **Resources** show available host RAM and visible lab QEMU count, RSS and lifetime CPU. Memory changes include other workloads. A parked lab should show zero lab QEMU processes. Restricted process visibility is a warning.
+- **Exit codes** — 0 includes warnings. Inspect them. A failed report exits 1. Invalid arguments exit 2. Setup failures can exit early. In Fish, use `echo $status` immediately after the command.
+- **Recovery** — Check the [Wiki.js troubleshooting table](https://labonsky.com/infrastructure/virtualization#verify-the-lab-state). Allow services to settle and repeat the read-only check before retrying a transition. A failed report never triggers a rebuild, force-off or automatic rollback.
+- **Tests** — Run `python3 -m unittest` in this repo. These tests use sample responses.
+
 ## What changes
 
 - **park** stops `first-vm` through Nova, waits for SHUTOFF, requests graceful shutdown of `cloud01` and `k8s01`, then stops the matching Sushy process. Save work first. Open sessions end and memory contents are lost.
@@ -33,5 +52,5 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh start
 - The script reuses the ownership and disk checks in [host/lab.sh](https://github.com/labonsky/cloud-lab/blob/main/host/lab.sh). Ironic owns `bm01`, which must be off and available. Only `first-vm` is expected in Nova.
 - The [Redfish emulator](https://github.com/labonsky/cloud-lab/blob/main/docs/03-ironic.md#restrict-redfish-to-the-test-guest) has no authentication. Use only a trusted management network. Start checks the single-guest allowlist and binds to the lab bridge. Inspect `private/sushy.log` if discovery fails.
 - Check `ss -ltnp 'sport = :8000'` if startup rejects the listener. Only the management address should appear. Before restoring the temporary address, startup checks the workload, Neutron gateway and `prov0` membership in `br-ex`.
-- A failed check stops the command. Run `status`, resolve the issue and repeat the same command. A timeout can leave a shutdown or boot in progress. No forced shutdown or automatic rebuild.
+- A failed transition stops further changes. Final checks continue collecting findings. Run `status`, resolve the issue and repeat the same command. A timeout can leave a shutdown or boot in progress. No forced shutdown or automatic rebuild.
 - Use `start` to return to the standard running lab or `park` to release resources again. These commands do not restore an arbitrary previous mix of running guests.
