@@ -142,7 +142,7 @@ management_address() {
 }
 
 redfish_ready() {
-  curl --noproxy '*' -fsS --max-time 4 "$systems" | only_target "$uuid"
+  curl --noproxy '*' -fs --max-time 4 "$systems" 2>/dev/null | only_target "$uuid"
 }
 
 only_target() {
@@ -187,7 +187,9 @@ cloud_ready() {
   waiting_for="Ironic"
   os --os-cloud kolla-admin-system baremetal node show bm01 -f value -c uuid || return 1
   waiting_for="br-ex on cloud01"
-  remote "$cloud" 'test "$(hostname -s)" = cloud01 && ip link show br-ex'
+  remote "$cloud" 'test "$(hostname -s)" = cloud01 && ip link show br-ex' || return 1
+  waiting_for="healthy Kolla containers"
+  kolla_ready
 }
 
 wait_cloud() {
