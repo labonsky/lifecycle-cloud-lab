@@ -31,7 +31,7 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh start
 
 ### Live verification
 
-[PR #4](https://github.com/labonsky/lifecycle-cloud-lab/pull/4) passed an unassisted cycle with `lifecycle-cloud-lab` at `8629a9b` and `cloud-lab` at `f64169e`. All stages exited 0 with no warnings or failures.
+[PR #6](https://github.com/labonsky/lifecycle-cloud-lab/pull/6) passed a full park and start on the first attempt without manual intervention. Tested `lifecycle-cloud-lab` at `78c366b` with `cloud-lab` at `2697873`. All stages exited 0 with no warnings or failures.
 
 | Stage | Checks passed |
 |---|---:|
@@ -41,7 +41,10 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh start
 | Cold start | 20 |
 | Immediate and settled verification | 20 each |
 
-The offline check cannot repeat the pre-shutdown Nova observation. During startup, automatic retries completed without triggering the failed-unit check. One early Redfish connection attempt failed and the next succeeded.
+- Parking took 91 seconds. Offline verification has one fewer check because Nova confirmed shutdown before the controller stopped.
+- Startup took 102 seconds and produced no stderr output. Redfish discovery succeeded.
+- Containers were healthy at 61 seconds. The first readiness check passed at 77.5 seconds, before bridge restoration and instance startup. Unit tests and simulations covered delayed readiness and timeouts.
+- The three successful cycles used graceful shutdown. Recovery after power loss and guest login remain untested.
 
 ## Final verification
 
