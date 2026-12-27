@@ -2,10 +2,12 @@
 # Operate the existing lab from the normal libvirt user's account.
 set -euo pipefail
 export LC_ALL=C
-case ${1:-} in
-  start|park|status) action=$1 ;;
-  *) echo "Usage: bash lifecycle.sh {start|park|status}" >&2; exit 2 ;;
+case "$#:${1:-}:${2:-}" in
+  1:start:|1:park:|1:status:) action=$1; target=$1 ;;
+  2:verify:start|2:verify:park) action=verify; target=$2 ;;
+  *) echo "Usage: bash lifecycle.sh {start|park|status|verify start|verify park}" >&2; exit 2 ;;
 esac
+source "$(dirname "${BASH_SOURCE[0]}")/verify.sh"
 (( EUID != 0 )) || { echo "Run without sudo." >&2; exit 1; }
 cd "$HOME/projects/cloud-lab"
 source host/lab.sh
@@ -45,9 +47,10 @@ wait_for() {
 # Match the installed script and its exact configuration argument, including a
 # previously started emulator. Never signal unrelated Python or Sushy processes.
 emulators() {
-  local pid
+  local pid pids
   local -a args
-  for pid in $(pgrep -u "$UID" -f '[/]sushy-emulator' || true); do
+  pids=$(pgrep -u "$UID" -f '[/]sushy-emulator') || [[ $? == 1 ]] || return 1
+  for pid in $pids; do
     mapfile -d '' -t args < "/proc/$pid/cmdline" || continue
     [[ ${args[0]:-} == */sushy-emulator ]] || args=("${args[@]:1}")
     [[ ${args[1]:-} == --config && ${args[2]:-} == "$conf" ]] || continue
@@ -58,7 +61,10 @@ emulators() {
   done
 }
 
-bmc_stopped() { [[ -z $(emulators) ]]; }
+bmc_stopped() {
+  local matches
+  matches=$(emulators) && [[ -z $matches ]]
+}
 powered_off() { [[ $(state "$1") == 'shut off' ]]; }
 shut_down() {
   if ! powered_off "$1"; then
@@ -115,6 +121,7 @@ park() {
       os server stop "$server"
       wait_for 180 "first-vm SHUTOFF" server_is SHUTOFF
     fi
+    nested_off=yes
     shut_down cloud01
   fi
   shut_down k8s01
@@ -122,18 +129,25 @@ park() {
   wait_for 20 "Redfish to stop" bmc_stopped
 }
 
+management_address() {
+  ip -4 -o addr show dev virbr-lab | awk '{split($4,a,"/");print a[1];exit}'
+}
+
 redfish_ready() {
-  curl --noproxy '*' -fsS --max-time 4 "$systems" |
-    python3 -c 'import json,sys
+  curl --noproxy '*' -fsS --max-time 4 "$systems" | only_target "$uuid"
+}
+
+only_target() {
+  python3 -c 'import json,sys
 data = sys.stdin.read()
 if not data: sys.exit(1)
 members = json.loads(data)["Members"]
-sys.exit([m["@odata.id"].rstrip("/") for m in members] != ["/redfish/v1/Systems/" + sys.argv[1]])' "$uuid"
+sys.exit([m["@odata.id"].rstrip("/") for m in members] != ["/redfish/v1/Systems/" + sys.argv[1]])' "$1"
 }
 
 start_redfish() {
   local bind uuid systems
-  bind=$(ip -4 -o addr show dev virbr-lab | awk '{split($4,a,"/");print a[1];exit}')
+  bind=$(management_address)
   [[ -n $bind ]] || die "Management bridge has no address."
   uuid=$(lab_virsh domuuid bm01 | tr -d '[:space:]')
   [[ -n $uuid && $(cat "$conf") == "SUSHY_EMULATOR_ALLOWED_INSTANCES = ['$uuid']" ]] ||
@@ -177,14 +191,35 @@ start() {
   wait_for 300 "K3s Ready" kube_ready
 }
 
-if [[ $action != status ]]; then
-  powered_off bm01 || die "bm01 is not off. Inspect Ironic before continuing."
-  for vm in cloud01 k8s01; do
-    case $(state "$vm") in
-      running|'shut off') ;;
-      *) die "Check the state of $vm before continuing." ;;
-    esac
-  done
-  "$action"
+if [[ $action == status ]]; then
+  show_status
+  exit 0
 fi
-show_status
+
+nested_off=no
+before=
+if [[ $action == verify ]]; then
+  verify_final 0
+  exit 0
+fi
+
+# Preserve errexit in the transition. A failed transition must never turn green.
+finish() {
+  local rc=$?
+  trap - EXIT
+  if verify_final "$rc"; then exit 0; else exit 1; fi
+}
+trap finish EXIT
+if usage=$(lab_qemu); then
+  read -r count rss cpu <<< "$usage"
+  echo "INFO  Before $action: visible lab QEMU processes $count, RSS $rss MiB, lifetime CPU $cpu%"
+fi
+before=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+powered_off bm01 || die "bm01 is not off. Inspect Ironic before continuing."
+for vm in cloud01 k8s01; do
+  case $(state "$vm") in
+    running|'shut off') ;;
+    *) die "Check the state of $vm before continuing." ;;
+  esac
+done
+"$action"
