@@ -29,6 +29,25 @@ sleep() { SECONDS=$((SECONDS + 5)); }
 exec 3>&1
 """
 
+REDFISH = (SCRIPT[SCRIPT.index("wait_for()"):SCRIPT.index("emulators()")]
+           + SCRIPT[SCRIPT.index("redfish_ready()"):SCRIPT.index("start_redfish()")] + """
+systems=unused uuid=target
+die() { echo "$*" >&2; exit 1; }
+sleep() { SECONDS=$((SECONDS + 5)); }
+""")
+
+KOLLA = """
+cloud=cloud01
+remote() {
+  [[ $2 == *"docker ps"* ]] || return 0
+  for c in haproxy keepalived proxysql mariadb rabbitmq keystone glance_api nova_api \
+      nova_compute nova_compute_ironic nova_scheduler nova_conductor neutron_server \
+      ironic_api ironic_conductor ironic_http ironic_tftp ironic_neutron_agent placement_api horizon; do
+    if [[ $c != "${missing:-}" ]]; then echo "$c Up 3 minutes (${health:-healthy})"; fi
+  done
+}
+"""
+
 RUNNING = """
 target=start cloud=cloud01 kube=k8s01 vip=192.0.2.1 before=
 state() { if [[ $1 == bm01 ]]; then echo 'shut off'; else echo running; fi; }
@@ -49,8 +68,75 @@ exec 3>&1
 
 
 class Verification(unittest.TestCase):
-    def test_start_retries_in_order_without_leaking_client_errors(self):
+    def test_missing_bridge_cannot_be_masked_by_healthy_containers(self):
         r = run(WAIT + """
+database_ready() { :; }
+curl() { echo 200; }
+os() { echo up; }
+remote() { [[ $2 != *br-ex* ]]; }
+kolla_ready() { :; }
+sleep() { SECONDS=$((SECONDS + 420)); }
+wait_cloud
+""")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Timeout waiting for br-ex", r.stderr)
+
+    def test_waits_until_kolla_is_healthy(self):
+        r = run(WAIT + KOLLA + """
+attempt=0
+database_ready() {
+  (( ++attempt ))
+  case $attempt in
+    1) health="health: starting" ;;
+    2) health=unhealthy ;;
+    *) health=healthy ;;
+  esac
+}
+curl() { echo 200; }
+os() { echo up; }
+wait_cloud
+echo "attempts $attempt"
+""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.count("Waiting for healthy Kolla containers"), 1)
+        self.assertIn("attempts 3", r.stdout)
+
+    def test_kolla_timeout_uses_remaining_cloud_budget(self):
+        r = run(WAIT + KOLLA + """
+database_ready() { SECONDS=$((SECONDS + 420)); }
+curl() { echo 200; }
+os() { echo up; }
+missing=proxysql
+sleep() { die "unexpected extra wait"; }
+wait_cloud
+""")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Timeout waiting for healthy Kolla containers", r.stderr)
+
+    def test_redfish_connection_retry_is_quiet(self):
+        r = run(REDFISH + """
+SECONDS=0
+curl() {
+  if (( SECONDS < 5 )); then echo 'curl: connection refused' >&2; return 7; fi
+  echo '{"Members":[{"@odata.id":"/redfish/v1/Systems/target"}]}'
+}
+wait_for 30 "Redfish to list only bm01" redfish_ready
+""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        self.assertIn("Waiting for Redfish", r.stdout)
+
+    def test_redfish_timeout_on_wrong_target_or_connection_failure(self):
+        wrong = """echo '{"Members":[{"@odata.id":"/redfish/v1/Systems/other"}]}'"""
+        for reply in ("echo 'connection refused' >&2; return 7", wrong):
+            r = run(REDFISH + "curl() { " + reply + "; }\n"
+                    'wait_for 30 "Redfish to list only bm01" redfish_ready')
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("Timeout waiting for Redfish", r.stderr)
+            self.assertNotIn("connection refused", r.stderr)
+
+    def test_start_retries_in_order_without_leaking_client_errors(self):
+        r = run(WAIT + KOLLA + """
 attempt=0
 database_ready() { (( ++attempt >= 2 )); }
 curl() { if (( attempt < 3 )); then echo 503; else echo 200; fi; }
@@ -151,18 +237,8 @@ verify_final 1
         self.assertNotIn("keystone Up", r.stdout)
 
     def test_load_balancers_database_and_broker_are_required(self):
-        services = """
-cloud=cloud01
-remote() {
-  for c in haproxy keepalived proxysql mariadb rabbitmq keystone glance_api nova_api \
-      nova_compute nova_compute_ironic nova_scheduler nova_conductor neutron_server \
-      ironic_api ironic_conductor ironic_http ironic_tftp ironic_neutron_agent placement_api horizon; do
-    if [[ $c != "$missing" ]]; then echo "$c Up 3 minutes (healthy)"; fi
-  done
-}
-"""
         for name in ("", "haproxy", "keepalived", "proxysql", "mariadb", "rabbitmq"):
-            r = run(services + f"missing={name} kolla_ready")
+            r = run(KOLLA + f"missing={name} kolla_ready")
             self.assertEqual(r.returncode, int(bool(name)), name)
 
     def test_parked_without_controller(self):
