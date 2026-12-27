@@ -21,6 +21,13 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh park
 bash ~/projects/lifecycle-cloud-lab/lifecycle.sh start
 ```
 
+## Cold start
+
+- `start` reads the internal VIP from `cloud-lab/kolla/globals.d/10-base.yml`. It checks the database port (3306) and Keystone discovery before calling Nova and Ironic. These checks and `br-ex` share one 420-second retry window.
+- A failed Kolla systemd unit stops the wait early. Temporary SSH failures and normal service startup are retried quietly. A timeout names the last blocked check.
+- A failed start report shows failed Kolla units, IPv4 nonlocal binding, VIP presence and container problems when SSH is available. The script never restarts Kolla services.
+- If the VIP is missing after reboot, check [nonlocal binding](https://github.com/labonsky/cloud-lab/blob/main/docs/01-openstack.md#after-a-cold-start). If the VIP is present but the database port fails, check `sudo ss -lntp 'sport = :3306'` on the controller. ProxySQL's admin check can pass without its VIP listener.
+
 ## Final verification
 
 `start` and `park` finish with a PASS/WARN/FAIL summary. After the initial ownership and lock checks, even a failed transition produces a report. A failed operation stays failed. Run the corresponding read-only check again without changing power state.
@@ -34,6 +41,7 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh verify park
 ```
 
 - **Start** checks guest power, both networks, the restricted Redfish listener and controller discovery, Kolla, Keystone, Nova, Glance, Neutron, Ironic, Placement and K3s. It checks system pods separately.
+- **Dependencies** include HAProxy, Keepalived, ProxySQL, MariaDB and RabbitMQ. A failed database port, discovery or token check counts as a failure. The report skips dependent OpenStack API checks and continues independent checks.
 - **Park** checks all three guests are off. Remaining lab QEMU or emulator processes fail verification. A listener on the management address or wildcard port warns because it may belong to another application. Nova SHUTOFF is reported only when observed before shutdown.
 - **Resources** show available host RAM and visible lab QEMU count, RSS and lifetime CPU. Memory changes include other workloads. A parked lab should show zero lab QEMU processes. Restricted process visibility is a warning.
 - **Exit codes** — 0 includes warnings. Inspect them. A failed report exits 1. Invalid arguments exit 2. Setup failures can exit early. In Fish, use `echo $status` immediately after the command.

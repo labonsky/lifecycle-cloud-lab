@@ -127,10 +127,48 @@ sys.exit(not any(sys.argv[1] in r["allocations"] for r in res.json()["allocation
 PY
 }
 
+# ProxySQL's admin health check can pass without a client listener.
+database_ready() {
+  timeout 3s bash -c 'exec 3<>"/dev/tcp/$1/3306"' _ "$vip"
+}
+
+keystone_ready() {
+  local code
+  code=$(curl -q --noproxy '*' -s --max-time 5 -o /dev/null -w '%{http_code}' "http://$vip:5000/v3") &&
+    [[ $code == 200 ]]
+}
+
+failed_kolla() {
+  remote "$cloud" 'test "$(hostname -s)" = cloud01 &&
+    systemctl list-units --plain --no-legend --no-pager --state=failed "kolla-*-container.service"' |
+    awk '$1 ~ /^kolla-[-_a-zA-Z0-9]+-container[.]service$/ {print $1}'
+}
+
+controller_summary() {
+  local units
+  echo "INFO  Controller diagnostics"
+  if units=$(failed_kolla 2>/dev/null); then
+    echo "INFO  Failed Kolla units: ${units:-none}"
+  else
+    echo "INFO  Cannot query failed units on cloud01"
+  fi
+  # Never dump container logs, configuration or credentials.
+  remote "$cloud" 'test "$(hostname -s)" = cloud01 &&
+    cat /proc/sys/net/ipv4/ip_nonlocal_bind &&
+    ip -4 -o addr show dev mgmt0 &&
+    sudo -n docker ps -a --format "{{.Names}} {{.Status}}"' 2>/dev/null |
+    awk -v vip="$vip" '
+      /^[01]$/ {print "INFO  IPv4 nonlocal bind: " $1}
+      $2=="mgmt0" && $3=="inet" {mgmt=1; split($4,a,"/"); if (a[1]==vip) found=1}
+      $2 ~ /^(Created|Restarting|Exited|Dead|Removing)$/ || /\((unhealthy|health: starting|Paused)\)/ {print "INFO  " $0}
+      END {if (mgmt) print "INFO  VIP on mgmt0: " (found ? "present" : "missing")}' ||
+    echo "INFO  Controller status unavailable"
+}
+
 kolla_ready() {
   remote "$cloud" 'sudo -n docker ps --format "{{.Names}} {{.Status}}"' | awk '
-    BEGIN {split("keystone glance_api nova_api nova_compute nova_compute_ironic nova_scheduler nova_conductor neutron_server ironic_api ironic_conductor ironic_http ironic_tftp ironic_neutron_agent placement_api horizon", names)}
-    $2=="Up" {seen[$1]=1}
+    BEGIN {split("haproxy keepalived proxysql mariadb rabbitmq keystone glance_api nova_api nova_compute nova_compute_ironic nova_scheduler nova_conductor neutron_server ironic_api ironic_conductor ironic_http ironic_tftp ironic_neutron_agent placement_api horizon", names)}
+    $2=="Up" && !/\(Paused\)/ {seen[$1]=1}
     /\(unhealthy\)|\(health: starting\)/ {bad=1}
     END {for (i in names) if (!seen[names[i]]) bad=1; exit bad}'
 }
@@ -146,12 +184,22 @@ def ready(p):
 sys.exit(not (pods and all(map(ready, pods))))'
 }
 
-verify_start() {
-  probe FAIL "Both lab networks active" networks_ready
-  probe FAIL "One lab Redfish process bound to the management address" listener
-  probe FAIL "Controller sees only the target Redfish system" controller_redfish
-  probe FAIL "Core Kolla containers running, no unhealthy or starting containers" kolla_ready
-  probe FAIL "Keystone authentication" os token issue -f value -c expires
+verify_openstack() {
+  if ! database_ready >/dev/null 2>&1; then
+    result FAIL "Database unreachable on the VIP (TCP 3306)"
+  elif ! keystone_ready >/dev/null 2>&1; then
+    result FAIL "Keystone discovery failed on the VIP"
+  elif ! os token issue -f value -c expires >/dev/null 2>&1; then
+    result FAIL "Keystone authentication failed. Check the client profile and Keystone."
+  else
+    result PASS "VIP database port, Keystone discovery and authentication"
+    verify_apis
+    return
+  fi
+  echo "INFO  Skipped dependent OpenStack API checks"
+}
+
+verify_apis() {
   probe FAIL "Nova scheduler, conductor and both compute services enabled and up" compute_services
   probe FAIL "Nova inventory contains only first-vm, ACTIVE" only_first_vm
   probe FAIL "Glance Debian image active" active_image
@@ -160,6 +208,14 @@ verify_start() {
   probe FAIL "Provisioning bridge has Neutron gateway and provider port" check_bridge
   probe FAIL "Ironic target available, idle, powered off and out of maintenance" ironic_available
   probe FAIL "Placement offers the target for CUSTOM_LAB" placement_ready
+}
+
+verify_start() {
+  probe FAIL "Both lab networks active" networks_ready
+  probe FAIL "One lab Redfish process bound to the management address" listener
+  probe FAIL "Controller sees only the target Redfish system" controller_redfish
+  probe FAIL "Core Kolla containers running, no unhealthy or starting containers" kolla_ready
+  verify_openstack
   probe FAIL "K3s service active and API ready" remote "$kube" 'sudo -n systemctl is-active --quiet k3s && sudo -n k3s kubectl get --raw=/readyz'
   probe FAIL "Kubernetes node Ready" kube_ready
   probe WARN "Kubernetes system pods ready or completed" system_pods
@@ -219,6 +275,7 @@ verify_final() {
     verify_start
   fi
   resources
+  if [[ $target == start && $failed -gt 0 ]]; then controller_summary; fi
   printf 'PASS %d  WARN %d  FAIL %d\n' "$passed" "$warnings" "$failed"
   (( failed == 0 ))
 }

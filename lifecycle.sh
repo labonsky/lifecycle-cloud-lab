@@ -30,6 +30,13 @@ spec cloud01
 cloud=lab@$address
 spec k8s01
 kube=lab@$address
+if [[ $target == start ]]; then
+  vip=$(.venv/bin/python -c '
+import ipaddress, yaml
+with open("kolla/globals.d/10-base.yml") as config:
+    print(ipaddress.IPv4Address(yaml.safe_load(config)["kolla_internal_vip_address"]))
+' 2>/dev/null) || die "Cannot read the internal IPv4 VIP. Check the cloud-lab venv and Kolla globals."
+fi
 
 state() { virsh domstate "$1"; }
 os() { timeout 25s "$cli" "$@"; }
@@ -167,11 +174,39 @@ start_redfish() {
 }
 
 cloud_ready() {
-  [[ $(os compute service list --service nova-compute --host cloud01 -f value -c State) == up ]] &&
-    os server show first-vm -f value -c status >/dev/null &&
-    os --os-cloud kolla-admin-system baremetal node show bm01 -f value -c uuid >/dev/null &&
-    remote "$cloud" 'test "$(hostname -s)" = cloud01 && ip link show br-ex >/dev/null'
+  local compute
+  # Recheck dependencies on every attempt. The VIP can disappear during startup.
+  waiting_for="database on the VIP (TCP 3306)"
+  database_ready || return 1
+  waiting_for="Keystone discovery"
+  keystone_ready || return 1
+  waiting_for="Nova compute and first-vm"
+  compute=$(os compute service list --service nova-compute --host cloud01 -f value -c State) || return 1
+  [[ $compute == up ]] || return 1
+  os server show first-vm -f value -c status || return 1
+  waiting_for="Ironic"
+  os --os-cloud kolla-admin-system baremetal node show bm01 -f value -c uuid || return 1
+  waiting_for="br-ex on cloud01"
+  remote "$cloud" 'test "$(hostname -s)" = cloud01 && ip link show br-ex'
 }
+
+wait_cloud() {
+  local end=$((SECONDS + 420)) waiting_for last= units
+  while true; do
+    # SSH may still be coming up. Only a confirmed failed unit stops the wait.
+    if units=$(failed_kolla 2>/dev/null) && [[ -n $units ]]; then
+      die "Failed Kolla units: $units"
+    fi
+    if cloud_ready >/dev/null 2>&1; then return 0; fi
+    (( SECONDS < end )) || die "Timeout waiting for $waiting_for. Check status before retrying."
+    if [[ $last != "$waiting_for" ]]; then
+      echo "Waiting for $waiting_for"
+      last=$waiting_for
+    fi
+    sleep 5
+  done
+}
+
 kube_ready() {
   remote "$kube" 'test "$(hostname -s)" = k8s01 && sudo -n k3s kubectl wait --for=condition=Ready node/k8s01 --timeout=10s'
 }
@@ -185,7 +220,7 @@ start() {
   start_redfish
   power_on cloud01
   power_on k8s01
-  wait_for 420 "OpenStack and br-ex" cloud_ready
+  wait_cloud
   check_cloud
   gateway=$(os subnet show baremetal -f value -c gateway_ip)
   [[ $gateway == "$PROVIDER_PREFIX.1" ]] || die "Unexpected provisioning gateway."
