@@ -28,6 +28,20 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh start
 - A failed start report shows failed Kolla units, IPv4 nonlocal binding, VIP presence and container problems when SSH is available. The script never restarts Kolla services.
 - If the VIP is missing after reboot, check [nonlocal binding](https://github.com/labonsky/cloud-lab/blob/main/docs/01-openstack.md#after-a-cold-start). If the VIP is present but the database port fails, check `sudo ss -lntp 'sport = :3306'` on the controller. ProxySQL's admin check can pass without its VIP listener.
 
+### Live verification
+
+[PR #4](https://github.com/labonsky/lifecycle-cloud-lab/pull/4) passed an unassisted cycle with `lifecycle-cloud-lab` at `8629a9b` and `cloud-lab` at `f64169e`. All stages exited 0 with no warnings or failures.
+
+| Stage | Checks passed |
+|---|---:|
+| Running baseline | 20 |
+| Park | 7 |
+| Offline verification | 6 |
+| Cold start | 20 |
+| Immediate and settled verification | 20 each |
+
+The offline check cannot repeat the pre-shutdown Nova observation. During startup, automatic retries completed without triggering the failed-unit check. One early Redfish connection attempt failed and the next succeeded.
+
 ## Final verification
 
 `start` and `park` finish with a PASS/WARN/FAIL summary. After the initial ownership and lock checks, even a failed transition produces a report. A failed operation stays failed. Run the corresponding read-only check again without changing power state.
