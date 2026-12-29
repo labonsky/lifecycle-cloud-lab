@@ -32,7 +32,9 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh start
 
 ### Live verification
 
-[PR #6](https://github.com/labonsky/lifecycle-cloud-lab/pull/6) passed a full park and start on the first attempt without manual intervention. Tested `lifecycle-cloud-lab` at `78c366b` with `cloud-lab` at `2697873`. All stages exited 0 with no warnings or failures.
+The [29 December 2026 cycle](https://labonsky.com/infrastructure/cloud-lab/virtualization#what-the-test-proves) verified [Ironic exit-status handling](https://github.com/labonsky/lifecycle-cloud-lab/pull/10) at `9ea7c3f` with [base-image protection](https://github.com/labonsky/cloud-lab/pull/32) in `cloud-lab` at `9d9066c`. Startup and running verification passed 20 checks each. Park passed 7 and parked verification passed 6, with no warnings.
+
+On **27 December 2026**, [PR #6](https://github.com/labonsky/lifecycle-cloud-lab/pull/6) passed a full park and start on the first attempt without manual intervention. Tested `lifecycle-cloud-lab` at `78c366b` with `cloud-lab` at `2697873`. All stages exited 0 with no warnings or failures.
 
 | Stage | Checks passed |
 |---|---:|
@@ -45,7 +47,7 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh start
 - Parking took 91 seconds. Offline verification has one fewer check because Nova confirmed shutdown before the controller stopped.
 - Startup took 102 seconds and produced no stderr output. Redfish discovery succeeded.
 - Containers were healthy at 61 seconds. The first readiness check passed at 77.5 seconds, before bridge restoration and instance startup. Unit tests and simulations covered delayed readiness and timeouts.
-- The three successful cycles used graceful shutdown. Recovery after power loss and guest login remain untested.
+- The three successful cycles on 27 December 2026 used graceful shutdown. Recovery after power loss and guest login remain untested.
 
 ## Final verification
 
