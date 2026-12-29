@@ -7,7 +7,7 @@ Park and restart the existing [cloud lab](https://github.com/labonsky/cloud-lab)
 - Use the regular libvirt user, without sudo. Keep both repos under `~/projects`.
 - Update both checkouts together. From Fish, run `git -C ~/projects/cloud-lab pull --ff-only && git -C ~/projects/lifecycle-cloud-lab pull --ff-only`.
 - Requires the completed lab, both virtual environments, the SSH keys and known host entries for both guests, and the existing files in `cloud-lab/private/`. No activation needed.
-- Stop [Basalt](https://labonsky.com/local-ai/basalt) before `start`. Leave the Redfish emulator running until `park` stops it.
+- Stop [Basalt](https://labonsky.com/local-ai/inference-engines/basalt) before `start`. Leave the Redfish emulator running until `park` stops it.
 - From Fish, run **one** command at a time.
 
 ```fish
@@ -64,7 +64,7 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh verify park
 - **Park** checks all three guests are off. Remaining lab QEMU or emulator processes fail verification. A listener on the management address or wildcard port warns because it may belong to another application. Nova SHUTOFF is reported only when observed before shutdown.
 - **Resources** show available host RAM and visible lab QEMU count, RSS and lifetime CPU. Memory changes include other workloads. A parked lab should show zero lab QEMU processes. Restricted process visibility is a warning.
 - **Exit codes** — 0 includes warnings. Inspect them. A failed report exits 1. Invalid arguments exit 2. Setup failures can exit early. In Fish, use `echo $status` immediately after the command.
-- **Recovery** — Check the [Wiki.js troubleshooting table](https://labonsky.com/infrastructure/virtualization#verify-the-lab-state). Allow services to settle and repeat the read-only check before retrying a transition. A failed report never triggers a rebuild, force-off or automatic rollback.
+- **Recovery** — Check the [Wiki.js troubleshooting table](https://labonsky.com/infrastructure/cloud-lab/virtualization#verify-the-lab-state). Allow services to settle and repeat the read-only check before retrying a transition. A failed report never triggers a rebuild, force-off or automatic rollback.
 - **Tests** — Run `python3 -m unittest` in this repo. These tests use sample responses.
 
 ## What changes
