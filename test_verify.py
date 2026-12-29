@@ -1,6 +1,7 @@
 """Read-only checks against sample responses. No cloud, sudo or network required."""
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 
@@ -72,7 +73,7 @@ class Verification(unittest.TestCase):
         park = SCRIPT[SCRIPT.index("check_cloud()"):SCRIPT.index("management_address()")]
         fixture = """
 die() { echo "$*" >&2; exit 1; }
-powered_off() { return 1; }
+state() { echo running; }
 os() {
   case "$1 $2" in
     "server list") echo "11111111-2222-3333-4444-555555555555 first-vm ACTIVE" ;;
@@ -328,3 +329,182 @@ probe FAIL 'API check' bash -c 'echo private; echo private >&2; exit 1'
 """)
         self.assertEqual(r.stdout, "FAIL  API check\n")
         self.assertEqual(r.stderr, "")
+
+    def test_failed_state_blocks_park_shutdown_power_on_and_status(self):
+        funcs = SCRIPT[SCRIPT.index("emulators()"):SCRIPT.index("management_address()")]
+        base = funcs + """
+die() { echo "$*" >&2; exit 1; }
+emulators() { :; }
+wait_for() { echo "unexpected wait"; exit 1; }
+virsh() { echo "virsh $*"; }
+os() { echo "os $*"; }
+"""
+        for rc in (1, 124):
+            with self.subTest(rc=rc):
+                r = run(base + f"state() {{ echo 'shut off'; return {rc}; }}\npowered_off cloud01")
+                self.assertNotEqual(r.returncode, 0)
+
+                for out in ("running", "shut off"):
+                    r = run(base + f"state() {{ echo '{out}'; return {rc}; }}\nshut_down cloud01")
+                    self.assertEqual(r.returncode, 1)
+                    self.assertEqual(r.stdout, "")
+
+                    r = run(base + f"state() {{ echo '{out}'; return {rc}; }}\npower_on cloud01")
+                    self.assertEqual(r.returncode, 1)
+                    self.assertEqual(r.stdout, "")
+
+                    r = run(base + f"state() {{ echo '{out}'; return {rc}; }}\npark")
+                    self.assertEqual(r.returncode, 1)
+                    self.assertEqual(r.stdout, "")
+
+                r = run(base + f"state() {{ echo running; return {rc}; }}\nshow_status")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("cloud01      unknown", r.stdout)
+                self.assertNotIn("os ", r.stdout)
+
+    def test_remote_hostname_and_bridge_require_zero_status_before_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bindir = Path(tmp)
+            def stub(name, body):
+                p = bindir / name
+                p.write_text("#!/bin/sh\n" + body + "\n")
+                p.chmod(0o755)
+            stub("ip", "echo '2: br-ex inet 10.78.0.1/24'")
+            stub("systemctl", "echo 'kolla-haproxy-container.service loaded failed failed'")
+            prefix = f"""
+export PATH="{bindir}:$PATH"
+PROVIDER_PREFIX=10.78.0 cloud=cloud01
+os() {{ echo 10.78.0.1; }}
+remote() {{ sh -c "$2"; }}
+"""
+            for rc in (1, 124):
+                with self.subTest(case="hostname", rc=rc):
+                    stub("hostname", f"echo cloud01; exit {rc}")
+                    stub("sudo", "echo br-ex; exit 0")
+                    self.assertNotEqual(run(prefix + "check_bridge").returncode, 0)
+                    self.assertNotEqual(run(prefix + "failed_kolla").returncode, 0)
+                with self.subTest(case="bridge", rc=rc):
+                    stub("hostname", "echo cloud01; exit 0")
+                    stub("sudo", f"echo br-ex; exit {rc}")
+                    self.assertNotEqual(run(prefix + "check_bridge").returncode, 0)
+            stub("hostname", "echo cloud01; exit 0")
+            stub("sudo", "echo br-ex; exit 0")
+            self.assertEqual(run(prefix + "check_bridge").returncode, 0)
+
+    def test_unknown_pgrep_reports_unknown_and_exits_nonzero_in_status(self):
+        funcs = SCRIPT[SCRIPT.index("emulators()"):SCRIPT.index("check_cloud()")]
+        for rc in (2, 3):
+            with self.subTest(rc=rc):
+                r = run(funcs + f"""
+state() {{ echo 'shut off'; }}
+pgrep() {{ return {rc}; }}
+show_status
+""")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("Redfish     unknown", r.stdout)
+                self.assertNotIn("Redfish     running", r.stdout)
+        r = run(funcs + """
+state() { echo 'shut off'; }
+pgrep() { return 1; }
+show_status
+""")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Redfish     stopped", r.stdout)
+
+    def test_park_captures_emulators_failure_before_and_after_shutdown(self):
+        park = SCRIPT[SCRIPT.index("check_cloud()"):SCRIPT.index("management_address()")]
+        r = run(park + """
+die() { echo "$*" >&2; exit 1; }
+emulators() { return 1; }
+state() { echo "unexpected state" >&3; echo running; }
+shut_down() { echo "unexpected shutdown" >&3; }
+exec 3>&1
+park
+""")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Cannot inspect Redfish", r.stderr)
+        self.assertEqual(r.stdout, "")
+
+        r = run(park + """
+die() { echo "$*" >&2; exit 1; }
+calls=0
+emulators() { (( ++calls == 1 )) && return 0; return 1; }
+state() { echo 'shut off'; }
+shut_down() { :; }
+wait_for() { :; }
+park
+""")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Cannot inspect Redfish", r.stderr)
+
+    def test_start_and_redfish_enforce_reliable_single_owned_listener(self):
+        funcs = (SCRIPT[SCRIPT.index("wait_for()"):SCRIPT.index("check_cloud()")]
+                 + SCRIPT[SCRIPT.index("management_address()"):SCRIPT.index("cloud_ready()")]
+                 + SCRIPT[SCRIPT.index("start()"):SCRIPT.index("if [[ $action == status ]]; then")])
+        common = funcs + """
+PROVIDER_PREFIX=10.78.0 conf=/tmp/sushy.conf bmc=/tmp/sushy
+die() { echo "$*" >&2; exit 1; }
+management_address() { echo 10.77.0.1; }
+virsh() {
+  case "$1" in
+    domuuid) echo target ;;
+    net-list) echo lab-mgmt ;;
+    *) echo "virsh $*" ;;
+  esac
+}
+cat() { echo "SUSHY_EMULATOR_ALLOWED_INSTANCES = ['target']"; }
+wait_for() { :; }
+timeout() { shift; "$@"; }
+power_on() { echo "power_on $*"; }
+"""
+        for rc in (2, 3):
+            with self.subTest(pgrep_rc=rc):
+                r = run(common + f"""
+pgrep() {{ return {rc}; }}
+ss() {{ echo 'LISTEN 0 5 10.77.0.1:8000 0.0.0.0:* users:(("sushy-emulator",pid=101,fd=4))'; }}
+start
+""")
+                self.assertEqual(r.returncode, 1)
+                self.assertEqual(r.stdout, "")
+                self.assertIn("Cannot inspect Redfish", r.stderr)
+
+        for rc in (1, 124):
+            with self.subTest(allowlist_rc=rc):
+                r = run(common + f"""
+cat() {{ echo "SUSHY_EMULATOR_ALLOWED_INSTANCES = ['target']"; return {rc}; }}
+emulators() {{ echo 101; }}
+start_redfish
+""")
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("allowlist", r.stderr)
+
+        r = run(common + """
+emulators() { printf '101\\n102\\n'; }
+start
+""")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("Multiple matching Redfish", r.stderr)
+
+        for label, line in (
+            ("foreign", 'LISTEN 0 5 10.77.0.1:8000 0.0.0.0:* users:(("other",pid=999,fd=4))'),
+            ("wildcard", 'LISTEN 0 5 0.0.0.0:8000 0.0.0.0:* users:(("sushy-emulator",pid=101,fd=4))'),
+        ):
+            with self.subTest(listener=label):
+                r = run(common + f"""
+emulators() {{ echo 101; }}
+ss() {{ echo '{line}'; }}
+start_redfish
+""")
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("Expected Redfish only on the management address", r.stderr)
+
+        r = run(common + """
+emulators() { echo 101; }
+ss() {
+  echo 'LISTEN 0 5 127.0.0.1:8000 0.0.0.0:* users:(("other",pid=999,fd=4))'
+  echo 'LISTEN 0 5 10.77.0.1:8000 0.0.0.0:* users:(("sushy-emulator",pid=101,fd=4))'
+}
+start_redfish
+""")
+        self.assertEqual(r.returncode, 0, r.stderr)

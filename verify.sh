@@ -61,7 +61,7 @@ listener() {
     [[ -z $lines ]]
   else
     pid=$(emulators) || return 1
-    [[ $pid =~ ^[0-9]+$ && $lines != *$'\n'* && $lines == *" $bind:8000 "* && $lines == *"pid=$pid,"* ]]
+    [[ $pid =~ ^[0-9]+$ && $lines != *$'\n'* && $lines == *" $bind:8000 "* && $lines == *"pid=$pid,"* && ${lines//pid=$pid,/} != *pid=* ]]
   fi
 }
 
@@ -78,8 +78,8 @@ check_bridge() {
   local gateway
   gateway=$(os subnet show baremetal -f value -c gateway_ip) || return 1
   [[ -n ${PROVIDER_PREFIX:-} && $gateway == "$PROVIDER_PREFIX.1" ]] || return 1
-  remote "$cloud" 'test "$(hostname -s)" = cloud01 &&
-    sudo -n docker exec openvswitch_vswitchd ovs-vsctl port-to-br prov0 | grep -Fxq br-ex &&
+  remote "$cloud" 'host=$(hostname -s) && [ "$host" = cloud01 ] &&
+    br=$(sudo -n docker exec openvswitch_vswitchd ovs-vsctl port-to-br prov0) && [ "$br" = br-ex ] &&
     ip -4 -o addr show dev br-ex up' | awk -v expected="$gateway/24" '$4==expected {ok=1} END{exit !ok}'
 }
 
@@ -139,7 +139,7 @@ keystone_ready() {
 }
 
 failed_kolla() {
-  remote "$cloud" 'test "$(hostname -s)" = cloud01 &&
+  remote "$cloud" 'host=$(hostname -s) && [ "$host" = cloud01 ] &&
     systemctl list-units --plain --no-legend --no-pager --state=failed "kolla-*-container.service"' |
     awk '$1 ~ /^kolla-[-_a-zA-Z0-9]+-container[.]service$/ {print $1}'
 }
@@ -153,7 +153,7 @@ controller_summary() {
     echo "INFO  Cannot query failed units on cloud01"
   fi
   # Never dump container logs, configuration or credentials.
-  remote "$cloud" 'test "$(hostname -s)" = cloud01 &&
+  remote "$cloud" 'host=$(hostname -s) && [ "$host" = cloud01 ] &&
     cat /proc/sys/net/ipv4/ip_nonlocal_bind &&
     ip -4 -o addr show dev mgmt0 &&
     sudo -n docker ps -a --format "{{.Names}} {{.Status}}"' 2>/dev/null |
@@ -257,10 +257,14 @@ verify_final() {
   for vm in cloud01 k8s01 bm01; do
     expected='shut off'
     if [[ $target == start && $vm != bm01 ]]; then expected=running; fi
-    if actual=$(state "$vm") && [[ $actual == "$expected" ]]; then
-      result PASS "$vm $expected"
+    if actual=$(state "$vm"); then
+      if [[ $actual == "$expected" ]]; then
+        result PASS "$vm $expected"
+      else
+        result FAIL "$vm expected $expected, found ${actual:-unknown}"
+      fi
     else
-      result FAIL "$vm expected $expected, found ${actual:-unknown}"
+      result FAIL "$vm expected $expected, found unknown"
     fi
   done
   if [[ $target == park ]]; then
