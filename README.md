@@ -7,6 +7,7 @@ Park and restart the existing [cloud lab](https://github.com/labonsky/cloud-lab)
 - Use the regular libvirt user, without sudo. Keep both repos under `~/projects`.
 - Update both checkouts together. From Fish, run `git -C ~/projects/cloud-lab pull --ff-only && git -C ~/projects/lifecycle-cloud-lab pull --ff-only`.
 - Requires the completed lab, both virtual environments, the SSH keys and known host entries for both guests, and the existing files in `cloud-lab/private/`. No activation needed.
+- Stop [Basalt](https://labonsky.com/local-ai/basalt) before `start`. Leave the Redfish emulator running until `park` stops it.
 - From Fish, run **one** command at a time.
 
 ```fish
