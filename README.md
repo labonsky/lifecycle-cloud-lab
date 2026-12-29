@@ -76,7 +76,7 @@ bash ~/projects/lifecycle-cloud-lab/lifecycle.sh verify park
 
 ## Boundaries and recovery
 
-- The script reuses the ownership and disk checks in [host/lab.sh](https://github.com/labonsky/cloud-lab/blob/main/host/lab.sh). Ironic owns `bm01`, which must be off and available. Only `first-vm` is expected in Nova.
+- The script reuses the ownership and disk checks in [host/lab.sh](https://github.com/labonsky/cloud-lab/blob/main/host/lab.sh). Ironic owns `bm01`, which must be off and available. Only `first-vm` is expected in Nova. If the Ironic query fails or times out, even partial output saying `available` blocks the transition. Resolve the CLI error before retrying.
 - The [Redfish emulator](https://github.com/labonsky/cloud-lab/blob/main/docs/03-ironic.md#restrict-redfish-to-the-test-guest) has no authentication. Use only a trusted management network. Start checks the single-guest allowlist and binds to the lab bridge. Inspect `private/sushy.log` if discovery fails.
 - Check `ss -ltnp 'sport = :8000'` if startup rejects the listener. Only the management address should appear. Before restoring the temporary address, startup checks the workload, Neutron gateway and `prov0` membership in `br-ex`.
 - A failed transition stops further changes. Final checks continue collecting findings. Run `status`, resolve the issue and repeat the same command. A timeout can leave a shutdown or boot in progress. No forced shutdown or automatic rebuild.

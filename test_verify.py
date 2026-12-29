@@ -68,6 +68,33 @@ exec 3>&1
 
 
 class Verification(unittest.TestCase):
+    def test_park_rejects_partial_ironic_output_before_shutdown(self):
+        park = SCRIPT[SCRIPT.index("check_cloud()"):SCRIPT.index("management_address()")]
+        fixture = """
+die() { echo "$*" >&2; exit 1; }
+powered_off() { return 1; }
+os() {
+  case "$1 $2" in
+    "server list") echo "11111111-2222-3333-4444-555555555555 first-vm ACTIVE" ;;
+    "--os-cloud kolla-admin-system") echo available; return "$rc" ;;
+    *) echo "$*" ;;
+  esac
+}
+wait_for() { :; }
+shut_down() { echo "shutdown $1"; }
+emulators() { :; }
+park
+"""
+        for rc in (1, 124):
+            result = run(park + f"rc={rc}" + fixture)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("Cannot read bm01", result.stderr)
+            self.assertEqual(result.stdout, "")
+        result = run(park + "rc=0" + fixture)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("server stop", result.stdout)
+        self.assertIn("shutdown cloud01", result.stdout)
+
     def test_missing_bridge_cannot_be_masked_by_healthy_containers(self):
         r = run(WAIT + """
 database_ready() { :; }
