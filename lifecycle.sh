@@ -104,13 +104,15 @@ show_status() {
 # Only accept the completed, single-instance lab. Avoid powering down a
 # controller that is running another workload or cleaning an Ironic node.
 check_cloud() {
-  local servers
+  local servers provision
   servers=$(os server list --all-projects -f value -c ID -c Name -c Status)
   [[ $servers =~ ^([0-9a-f-]{36})[[:space:]]first-vm[[:space:]](ACTIVE|SHUTOFF)$ ]] ||
     die "Expected only first-vm (ACTIVE or SHUTOFF). Inspect openstack server list --all-projects."
   server=${BASH_REMATCH[1]}
   current=${BASH_REMATCH[2]}
-  [[ $(os --os-cloud kolla-admin-system baremetal node show bm01 -f value -c provision_state) == available ]] ||
+  provision=$(os --os-cloud kolla-admin-system baremetal node show bm01 -f value -c provision_state) ||
+    die "Cannot read bm01 provision state. Check Ironic before continuing."
+  [[ $provision == available ]] ||
     die "bm01 must be available. Check Ironic before continuing."
 }
 
