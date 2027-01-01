@@ -411,6 +411,17 @@ show_status
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Redfish     stopped", r.stdout)
 
+    def test_unreadable_candidate_cmdline_reports_unknown_in_status(self):
+        funcs = SCRIPT[SCRIPT.index("emulators()"):SCRIPT.index("check_cloud()")]
+        r = run(funcs + """
+state() { echo 'shut off'; }
+pgrep() { echo 0; }
+show_status
+""")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Redfish     unknown", r.stdout)
+        self.assertNotIn("Redfish     stopped", r.stdout)
+
     def test_park_captures_emulators_failure_before_and_after_shutdown(self):
         park = SCRIPT[SCRIPT.index("check_cloud()"):SCRIPT.index("management_address()")]
         r = run(park + """
