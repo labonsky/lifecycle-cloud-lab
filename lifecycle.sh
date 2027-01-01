@@ -64,7 +64,8 @@ emulators() {
     *) return 1 ;;
   esac
   for pid in $pids; do
-    mapfile -d '' -t args < "/proc/$pid/cmdline" || continue
+    mapfile -d '' -t args < "/proc/$pid/cmdline" || return 1
+    (( ${#args[@]} > 0 )) || return 1
     [[ ${args[0]:-} == */sushy-emulator ]] || args=("${args[@]:1}")
     [[ ${args[1]:-} == --config && ${args[2]:-} == "$conf" ]] || continue
     if [[ ${args[0]} != "$bmc" ]]; then
